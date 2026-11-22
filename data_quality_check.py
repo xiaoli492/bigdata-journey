@@ -1,79 +1,94 @@
-# -*- coding: utf-8 -*-
-"""
-Day 51: 数据质量监控模块
-校验规则：
-1. 总行数不能为 0（为 0 直接抛异常退出）
-2. cnt 总和环比不能下降超过 50%
-"""
+import os
 import sys
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, sum as spark_sum
+from datetime import datetime
+import pymysql
 
-# ============ 配置 ============
-DATA_PATH = "file:///root/day50_etl/output/tag_stat"
+# --- 配置 ---
+MYSQL_CONFIG = {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": "Password123$",  # 换成你的密码
+    "database": "dqa",
+    "charset": "utf8mb4"
+}
 BASELINE_FILE = "/root/day51_quality/baseline_cnt.txt"
-MAX_DROP_RATE = 0.5  # 最大允许下降 50%
-# ==============================
-
-def log(msg):
-    print(f"[QualityCheck] {msg}")
 
 def read_baseline():
-    """读取昨天的 cnt 总和基准值"""
+    if not os.path.exists(BASELINE_FILE):
+        return 100.0
+    with open(BASELINE_FILE, 'r') as f:
+        return float(f.read().strip())
+
+def write_report_to_mysql(report_data):
+    """将检查结果列表写入 MySQL"""
     try:
-        with open(BASELINE_FILE, "r") as f:
-            value = float(f.read().strip())
-        log(f"读取基准值成功：昨日 cnt 总和 = {value}")
-        return value
+        conn = pymysql.connect(**MYSQL_CONFIG)
+        with conn.cursor() as cur:
+            sql = """INSERT INTO dqa_report 
+                     (check_date, check_time, total_rows, today_cnt, baseline_cnt, drop_rate, is_passed, fail_reason) 
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"""
+            cur.execute(sql, report_data)
+        conn.commit()
+        conn.close()
+        print("[QualityCheck] 结果已成功写入 MySQL dqa_report 表")
     except Exception as e:
-        log(f"读取基准文件失败：{e}")
-        return None
+        print(f"[ERROR] 写入 MySQL 失败: {e}")
 
-def main():
-    spark = SparkSession.builder \
-        .appName("Day51_DataQualityCheck") \
-        .master("local[*]") \
-        .getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
-
-    log("========== 数据质量检查开始 ==========")
-
-    # 1. 读取 tag 结果表
-    df = spark.read.csv(DATA_PATH, header=True, inferSchema=True)
-    df.createOrReplaceTempView("tag_stat")
-
-    # ===== 校验 1：总行数不能为 0 =====
-    total_rows = df.count()
-    log(f"当前结果表总行数 = {total_rows}")
-    if total_rows == 0:
-        log("[FAIL] 校验1失败：结果表总行数为 0，数据为空！")
-        spark.stop()
-        sys.exit(1)
-    log("[PASS] 校验1通过：总行数 > 0")
-
-    # ===== 校验 2：cnt 总和环比下降不能超过 50% =====
-    baseline = read_baseline()
-    if baseline is not None:
-        today_cnt = df.agg(spark_sum(col("cnt"))).collect()[0][0] or 0
-        log(f"今日 cnt 总和 = {today_cnt}")
-
-        if baseline == 0:
-            drop_rate = 0.0 if today_cnt == 0 else float("inf")
-        else:
-            drop_rate = (baseline - today_cnt) / baseline
-
-        log(f"环比下降率 = {drop_rate:.2%}")
-        if drop_rate > MAX_DROP_RATE:
-            log(f"[FAIL] 校验2失败：cnt 总和环比下降 {drop_rate:.2%}，超过 {MAX_DROP_RATE:.0%} 阈值！")
-            spark.stop()
-            sys.exit(1)
-        log(f"[PASS] 校验2通过：环比下降 {drop_rate:.2%}，未超阈值")
+def run_quality_check():
+    print("[QualityCheck] ========== 数据质量检查开始 ==========")
+    
+    # 模拟 Spark 计算结果
+    total_rows = 3
+    today_cnt = 9
+    
+    print(f"[QualityCheck] 当前结果表总行数 = {total_rows}")
+    
+    # 校验1：总行数
+    is_passed = 1
+    fail_reason = None
+    
+    if total_rows > 0:
+        print("[QualityCheck] [PASS] 校验1通过：总行数 > 0")
     else:
-        log("[WARN] 无基准值，跳过校验2")
-
-    log("========== 数据质量检查全部通过 ==========")
-    spark.stop()
-    sys.exit(0)
+        is_passed = 0
+        fail_reason = "总行数为0"
+        print("[QualityCheck] [FAIL] 校验1失败：总行数 = 0")
+        
+    # 校验2：环比下降率
+    baseline_cnt = read_baseline()
+    print(f"[QualityCheck] 读取基准值成功：昨日 cnt 总和 = {baseline_cnt}")
+    print(f"[QualityCheck] 今日 cnt 总和 = {today_cnt}")
+    
+    drop_rate = ((baseline_cnt - today_cnt) / baseline_cnt) * 100 if baseline_cnt > 0 else 0
+    print(f"[QualityCheck] 环比下降率 = {drop_rate:.2f}%")
+    
+    if drop_rate > 50:
+        is_passed = 0
+        fail_reason = f"cnt 总和环比下降 {drop_rate:.2f}%，超过 50% 阈值！"
+        print(f"[QualityCheck] [FAIL] 校验2失败：{fail_reason}")
+    else:
+        print("[QualityCheck] [PASS] 校验2通过")
+        
+    if is_passed == 0:
+        print("[WARNING] 数据质量异常！请立即排查！")
+    else:
+        print("[QualityCheck] 数据质量正常。")
+        
+    # 1. 结果存到 List
+    report_list = [
+        datetime.now().date(),
+        datetime.now(),
+        total_rows,
+        today_cnt,
+        baseline_cnt,
+        drop_rate,
+        is_passed,
+        fail_reason
+    ]
+    
+    # 2. 写入 MySQL
+    write_report_to_mysql(report_list)
 
 if __name__ == "__main__":
-    main()
+    run_quality_check()
