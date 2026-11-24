@@ -1,0 +1,3 @@
+cryptography @ file:///tmp/build/80754af9/cryptography_1639400846433/work
+Flask==3.0.3
+PyMySQL==1.1.2
